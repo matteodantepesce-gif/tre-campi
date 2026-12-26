@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tre Campi: prova controller</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#146b4a;color:#fff;font:500 18px/1.4 'Baloo 2',system-ui,sans-serif;text-align:center;padding:20px}
+h1{margin:0 0 8px;font-size:2.2rem;font-weight:800;color:#ffe14d}
+#qr{display:inline-block;background:#fff;padding:14px;border-radius:12px;min-height:40px}
+#players{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:20px}
+.card{width:200px;padding:14px;border:3px solid #fff;border-radius:16px}
+.phone{width:54px;height:104px;margin:20px auto;background:#ffe14d;border:4px solid #102a20;border-radius:10px}
+.bar{height:14px;background:#0d4a33;border-radius:7px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:#ff7a59}
+button{font:800 1.3rem 'Baloo 2',system-ui;padding:18px 26px;border:0;border-radius:40px;background:#ffe14d;color:#102a20;margin:24px 0}
+a{color:#fff;word-break:break-all;font-size:.8rem}
+</style>
+</head>
+<body>
+<h1>Tre Campi</h1>
+<p id="msg">Caricamento…</p>
+<div id="app"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+const hostId = location.hash.slice(1);
+
+if (!window.Peer) say('Libreria non caricata: controlla internet e ricarica.');
+else if (hostId) controller();
+else host();
+
+function host() {
+  $('app').innerHTML = '<div id="qr"></div><p><a id="link"></a></p><div id="players"></div>';
+  const players = [null, null, null, null];
+  const peer = new Peer();
+  peer.on('error', e => say('Errore di collegamento (' + e.type + '). Ricarica la pagina.'));
+  peer.on('open', id => {
+    if (location.protocol !== 'https:') return say('Carica il file online (https): aperto in locale, i telefoni non possono collegarsi.');
+    const url = location.href.split('#')[0] + '#' + id;
+    new QRCode($('qr'), { text: url, width: 220, height: 220 });
+    $('link').href = $('link').textContent = url;
+    say('Inquadra il QR code con il telefono (fino a 4 giocatori).');
+  });
+  peer.on('connection', conn => {
+    const n = players.indexOf(null);
+    if (n < 0) return conn.on('open', () => conn.close());
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = '<b></b><div class="phone"></div><div class="bar"><i></i></div><div></div>';
+    const [name, phone, bar, info] = card.children;
+    name.textContent = 'Giocatore ' + (n + 1);
+    const p = players[n] = { conn, seen: Date.now() };
+    $('players').append(card);
+    p.drop = () => { if (players[n] !== p) return; players[n] = null; card.remove(); conn.close(); };
+    conn.on('close', p.drop);
+    conn.on('data', d => {
+      p.seen = Date.now();
+      if (d.t === 'p') conn.send({ t: 'q', ts: d.ts });
+      if (d.t === 'rtt') info.textContent = 'Ritardo circa ' + Math.round(d.v / 2) + ' ms';
+      if (d.t === 'm') {
+        const [a, b, g] = d.o.map(Number);
+        phone.style.transform = `perspective(500px) rotateZ(${-a}deg) rotateX(${-b}deg) rotateY(${g}deg)`;
+        bar.firstChild.style.width = Math.min(100, d.a * 3) + '%';
+      }
+    });
+  });
+  setInterval(() => players.forEach(p => p && Date.now() - p.seen > 5000 && p.drop()), 1000);
+}
+
+function controller() {
+  say('Tieni stretto il telefono e lascia spazio intorno a te.');
+  const b = document.createElement('button');
+  b.textContent = 'Attiva sensori e collegati';
+  $('app').append(b);
+  b.onclick = async () => {
+    try {
+      if (!window.DeviceMotionEvent) throw 0;
+      // iPhone: il permesso va chiesto direttamente dal tocco
+      const asks = [window.DeviceMotionEvent, window.DeviceOrientationEvent]
+        .filter(E => E && E.requestPermission).map(E => E.requestPermission());
+      if ((await Promise.all(asks)).some(r => r !== 'granted')) throw 0;
+    } catch { return say('Sensori non disponibili o non autorizzati. Chiudi la pagina, riaprila e tocca “Consenti”.'); }
+    b.remove();
+    connect();
+  };
+}
+
+function connect() {
+  say('Collegamento in corso…');
+  const peer = new Peer();
+  let o = [0, 0, 0], moving = false;
+  const lost = () => {
+    say('Scollegato.');
+    $('app').innerHTML = '<button onclick="location.reload()">Ricollegati</button>';
+  };
+  peer.on('error', lost);
+  peer.on('open', () => {
+    const conn = peer.connect(hostId, { reliable: false, serialization: 'json' });
+    const wait = setTimeout(() => say('Non riesco a collegarmi. Usa la stessa Wi-Fi dello schermo di gioco.'), 8000);
+    conn.on('close', lost);
+    conn.on('data', d => {
+      if (d.t !== 'q') return;
+      const rtt = performance.now() - d.ts;
+      conn.send({ t: 'rtt', v: rtt });
+      say((moving ? 'Collegato. ' : 'Collegato, ma i sensori non rispondono. ') + 'Ritardo circa ' + Math.round(rtt / 2) + ' ms');
+    });
+    conn.on('open', () => {
+      clearTimeout(wait);
+      navigator.wakeLock?.request('screen').catch(() => {});
+      addEventListener('deviceorientation', e => o = [e.alpha || 0, e.beta || 0, e.gamma || 0]);
+      addEventListener('devicemotion', e => {
+        const x = e.acceleration, g = e.accelerationIncludingGravity;
+        let a;
+        if (x && x.x != null) a = Math.hypot(x.x, x.y, x.z);
+        else if (g && g.x != null) a = Math.abs(Math.hypot(g.x, g.y, g.z) - 9.81);
+        else return;
+        moving = true;
+        const r = e.rotationRate || {};
+        if (conn.open && conn.dataChannel.bufferedAmount < 2000)
+          conn.send({ t: 'm', o, a, r: [r.alpha || 0, r.beta || 0, r.gamma || 0] });
+      });
+      setInterval(() => conn.open && conn.send({ t: 'p', ts: performance.now() }), 1000);
+    });
+  });
+}
+</script>
+</body>
+</html>
